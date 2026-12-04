@@ -241,6 +241,7 @@
   var zoom = 1, zoomT = 1;
   var pitchPx = 0, pitchT = 0;
   var scatter = 0;
+  var scattered = false;      // true: 炸开后一直保持散开，直到用手势/按钮收拢
   var autoSpinOn = true, snowOn = true;
 
   var dragging = false, lastX = 0, lastT = 0;
@@ -554,8 +555,24 @@
   }
 
   function explode(power) {
+    scattered = true;
     scatter = Math.max(scatter, Math.min(1, power || 1));
     burst(W / 2, H * 0.55);
+    syncBoom();
+  }
+
+  function gather() {
+    scattered = false;
+    syncBoom();
+  }
+
+  function toggleScatter() {
+    if (scattered) gather(); else explode(1);
+  }
+
+  function syncBoom() {
+    var b = document.getElementById('boomBtn');
+    if (b) b.textContent = scattered ? '收拢' : '炸开';
   }
 
   /* ---------------- loop ---------------- */
@@ -568,7 +585,9 @@
 
     zoom += (zoomT - zoom) * Math.min(1, dt * 7);
     pitchPx += (pitchT - pitchPx) * Math.min(1, dt * 7);
-    if (scatter > 0.001) scatter *= Math.pow(0.22, dt); else scatter = 0;
+    var scT = scattered ? 1 : 0;
+    if (scatter < scT) scatter = Math.min(scT, scatter + dt * 3.4);
+    else if (scatter > scT) scatter = Math.max(scT, scatter - dt * 1.5);
 
     if (!dragging && autoSpinOn && !handActive) {
       rot += (autoSpin + dragVel) * dt;
@@ -685,11 +704,11 @@
   });
 
   document.getElementById('resetBtn').addEventListener('click', function () {
-    rot = 0.5; pitchT = 0; zoomT = 1; dragVel = 0; scatter = 0;
+    rot = 0.5; pitchT = 0; zoomT = 1; dragVel = 0; scatter = 0; scattered = false; syncBoom();
     pokePanel();
   });
 
-  document.getElementById('boomBtn').addEventListener('click', function () { explode(1); pokePanel(); });
+  document.getElementById('boomBtn').addEventListener('click', function () { toggleScatter(); pokePanel(); });
 
   document.getElementById('snowToggle').addEventListener('change', function (e) { snowOn = e.target.checked; });
   document.getElementById('spinToggle').addEventListener('change', function (e) { autoSpinOn = e.target.checked; if (e.target.checked) autoSpin = 0.11; });
@@ -764,7 +783,7 @@
       open: upCount >= 3,
       fist: upCount <= 1 && !thumb,
       peace: idx && mid && !rng && !pnk,
-      pinch: pinchD < 0.45,
+      pinch: pinchD < 0.55,
       pinchD: pinchD
     };
   }
@@ -796,7 +815,7 @@
     if (!lm) {
       handActive = false;
       anchor = null; lastPalm = null; pinchBase = null; wasFist = false;
-      camState.textContent = '把手放进画面';
+      camState.textContent = '没看到手，把手放进框里';
       drawHand(null);
       return;
     }
@@ -808,9 +827,9 @@
 
     // --- fist: burst / scatter
     if (g.fist && !wasFist && now > fistCool) {
-      fistCool = now + 1100;
-      explode(1);
-      camState.textContent = '握拳 · 炸开';
+      fistCool = now + 1300;
+      toggleScatter();
+      camState.textContent = scattered ? '握拳 · 炸开' : '握拳 · 收拢';
     }
     wasFist = g.fist;
 
@@ -869,8 +888,11 @@
     var v = camVideo;
     var now = performance.now();
     if (now - lastDet > detInterval && v.readyState >= 2 && !detBusy) {
-      if (v.currentTime !== lastVideoTime) {
-        lastVideoTime = v.currentTime;
+      var ct = v.currentTime;
+      var fresh = (ct !== lastVideoTime);
+      // 部分安卓浏览器 currentTime 不推进，此时也按 300ms 节奏继续识别
+      if (fresh || now - lastDet > 300) {
+        if (fresh) lastVideoTime = ct;
         lastDet = now;
         detBusy = true;
         var t0 = performance.now();
@@ -878,7 +900,7 @@
           var res = handLandmarker.detectForVideo(v, now);
           onHands(res, now);
         } catch (err) {
-          camState.textContent = '识别异常';
+          camState.textContent = '识别异常，正在重试';
         }
         var cost = performance.now() - t0;
         detCost = detCost ? detCost * 0.7 + cost * 0.3 : cost;
@@ -909,6 +931,107 @@
     return out;
   }
 
+  var MODEL_CACHE = 'tree-model-v2';
+  var WASM_JS_URL = './vision_wasm_internal.js';
+  var WASM_BIN_URL = './vision_wasm_internal.wasm';
+  var blobUrls = [];
+
+  function cacheStore() {
+    try {
+      if (window.caches && caches.open) return caches.open(MODEL_CACHE);
+    } catch (e) {}
+    return Promise.resolve(null);
+  }
+
+  // 模型文件优先读本地缓存，避免每次打开都重新下载
+  async function loadModelBuf(c, onProgress) {
+    try {
+      if (c) {
+        var hit = await c.match('./hand_landmarker.task');
+        if (hit) { onProgress(100, true); return new Uint8Array(await hit.arrayBuffer()); }
+      }
+    } catch (e0) {}
+    var buf = await fetchModel('./hand_landmarker.task', function (p) { onProgress(p, false); });
+    try {
+      if (c) {
+        await c.put('./hand_landmarker.task', new Response(buf.slice(0), {
+          headers: { 'content-type': 'application/octet-stream', 'content-length': String(buf.length) }
+        }));
+      }
+    } catch (e1) {}
+    return buf;
+  }
+
+  // wasm 加载器与二进制同样缓存，第二次直接走本地 blob，完全不碰网络
+  async function wasmFileset(c) {
+    var net = { wasmLoaderPath: WASM_JS_URL, wasmBinaryPath: WASM_BIN_URL };
+    if (!c) return net;
+    try {
+      var lr = await c.match(WASM_JS_URL);
+      var wr = await c.match(WASM_BIN_URL);
+      var ltext, wbuf;
+      if (lr) {
+        ltext = await lr.text();
+      } else {
+        var lres = await fetch(WASM_JS_URL);
+        if (!lres.ok) return net;
+        ltext = await lres.text();
+        await c.put(WASM_JS_URL, new Response(ltext, { headers: { 'content-type': 'application/javascript; charset=utf-8' } }));
+      }
+      if (wr) {
+        wbuf = await wr.arrayBuffer();
+      } else {
+        var wres = await fetch(WASM_BIN_URL);
+        if (!wres.ok) return net;
+        wbuf = await wres.arrayBuffer();
+        await c.put(WASM_BIN_URL, new Response(wbuf.slice(0), { headers: { 'content-type': 'application/wasm' } }));
+      }
+      var u1 = URL.createObjectURL(new Blob([ltext], { type: 'application/javascript' }));
+      var u2 = URL.createObjectURL(new Blob([wbuf], { type: 'application/wasm' }));
+      blobUrls.push(u1, u2);
+      return { wasmLoaderPath: u1, wasmBinaryPath: u2 };
+    } catch (e) {
+      return net;
+    }
+  }
+
+  function makeOpts(modelBuf, delegate) {
+    return {
+      baseOptions: { modelAssetBuffer: modelBuf, delegate: delegate },
+      runningMode: 'VIDEO',
+      numHands: 1,
+      minHandDetectionConfidence: 0.4,
+      minHandTrackingConfidence: 0.4,
+      minHandPresenceConfidence: 0.4
+    };
+  }
+
+  async function buildLandmarker(mod) {
+    var c = await cacheStore();
+    var fsCached = await wasmFileset(c);
+    var modelBuf = await loadModelBuf(c, function (p, cached) {
+      camState.textContent = cached ? '读取本地模型…' : '下载模型 ' + p + '%';
+    });
+    var sets = [fsCached, { wasmLoaderPath: WASM_JS_URL, wasmBinaryPath: WASM_BIN_URL }];
+    var lastErr = null;
+    for (var i = 0; i < sets.length; i++) {
+      var fs = sets[i];
+      try {
+        var src = await (await fetch(fs.wasmLoaderPath)).text();
+        // 某些 WebView 不执行注入的 <script>，这里直接 eval 保证 ModuleFactory 就绪
+        if (typeof window.ModuleFactory !== 'function') (0, eval)(src);
+      } catch (e0) {}
+      var del = ['GPU', 'CPU'];
+      for (var d = 0; d < del.length; d++) {
+        try {
+          camState.textContent = '初始化识别引擎…';
+          return await mod.HandLandmarker.createFromOptions(fs, makeOpts(modelBuf, del[d]));
+        } catch (e1) { lastErr = e1; }
+      }
+    }
+    throw lastErr || new Error('landmarker init failed');
+  }
+
   async function startGesture() {
     if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
       toast('手势控制需要 HTTPS 访问，请用线上地址打开');
@@ -925,30 +1048,7 @@
     try {
       if (!handLandmarker) {
         var mod = await import('./vision_bundle.js');
-        // Some webviews refuse to execute an injected <script>, which leaves
-        // globalThis.ModuleFactory undefined. Fetch the loader and eval it directly.
-        if (typeof window.ModuleFactory !== 'function') {
-          var loaderSrc = await (await fetch('./vision_wasm_internal.js')).text();
-          (0, eval)(loaderSrc);
-        }
-        var fileset = await mod.FilesetResolver.forVisionTasks('./');
-        var modelBuf = await fetchModel('./hand_landmarker.task', function (p) {
-          camState.textContent = '下载模型 ' + p + '%';
-        });
-        var opts = {
-          baseOptions: { modelAssetBuffer: modelBuf, delegate: 'GPU' },
-          runningMode: 'VIDEO',
-          numHands: 1,
-          minHandDetectionConfidence: 0.5,
-          minHandTrackingConfidence: 0.5,
-          minHandPresenceConfidence: 0.5
-        };
-        try {
-          handLandmarker = await mod.HandLandmarker.createFromOptions(fileset, opts);
-        } catch (e1) {
-          opts.baseOptions.delegate = 'CPU';
-          handLandmarker = await mod.HandLandmarker.createFromOptions(fileset, opts);
-        }
+        handLandmarker = await buildLandmarker(mod);
       }
     } catch (err) {
       camState.textContent = '模型加载失败';
@@ -975,7 +1075,7 @@
 
     gestureOn = true;
     camState.textContent = '把手放进画面';
-    toast('手势已开启：张开手掌转动，捏合缩放，握拳炸开', 4200);
+    toast('手势已开启：张开手掌转动 · 捏合缩放 · 握拳炸开/收拢', 4600);
     gestureLoop();
     return true;
   }
@@ -1008,7 +1108,7 @@
     else if (e.key === 'ArrowRight') rot += 0.12;
     else if (e.key === 'ArrowUp') pitchT = Math.max(-H * 0.26, pitchT - H * 0.04);
     else if (e.key === 'ArrowDown') pitchT = Math.min(H * 0.26, pitchT + H * 0.04);
-    else if (e.key === ' ') { explode(1); e.preventDefault(); }
+    else if (e.key === ' ') { toggleScatter(); e.preventDefault(); }
   });
 
   /* ---------------- boot ---------------- */
@@ -1019,6 +1119,12 @@
   requestAnimationFrame(frame);
 
   setTimeout(function () { if (hint) hint.classList.add('gone'); }, 9000);
+  window.__treeDebug = {
+    startGesture: startGesture,
+    toggleScatter: toggleScatter,
+    isScattered: function () { return scattered; },
+    scatterValue: function () { return scatter; }
+  };
 })();
 </script>
 </body>
