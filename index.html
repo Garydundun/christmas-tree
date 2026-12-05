@@ -558,7 +558,6 @@
 
   function explode(power) {
     scattered = true;
-    scatter = Math.max(scatter, Math.min(1, power || 1));
     burst(W / 2, H * 0.55);
     syncBoom();
   }
@@ -588,7 +587,7 @@
     zoom += (zoomT - zoom) * Math.min(1, dt * 7);
     pitchPx += (pitchT - pitchPx) * Math.min(1, dt * 7);
     var scT = scattered ? 1 : 0;
-    if (scatter < scT) scatter = Math.min(scT, scatter + dt * 3.4);
+    if (scatter < scT) scatter = Math.min(scT, scatter + dt * 1.35);
     else if (scatter > scT) scatter = Math.max(scT, scatter - dt * 1.5);
 
     if (!dragging && autoSpinOn && !handActive) {
@@ -991,8 +990,6 @@
 
       rot -= dx * 4.2;                                  // mirrored camera: drag right -> turn right
       pitchT = Math.max(-H * 0.26, Math.min(H * 0.26, pitchT + dy * H * 0.9));
-
-      if (speed0 > 0.03) scatter = Math.max(scatter, Math.min(0.5, speed0 * 3.0));
 
       anchor = { x: palm.x, y: palm.y };
       if (camState.textContent !== '手掌推出 · 散开') camState.textContent = scattered ? '手掌 · 旋转（推出即散开）' : '手掌 · 旋转';
