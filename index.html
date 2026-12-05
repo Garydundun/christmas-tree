@@ -218,7 +218,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
-<input type="file" id="photoInput" accept="image/*" style="display:none">
+<input type="file" id="photoInput" accept="image/*" multiple style="display:none">
 
 <script>
 (function () {
@@ -603,7 +603,7 @@
     drawSnow(dt);
     drawTree(cos, sin);
     drawStar(cos, sin);
-    drawPhoto();
+    drawPhotos();
     drawSparks(dt);
     ctx.globalCompositeOperation = 'source-over';
     var cost = performance.now() - tR;
@@ -622,10 +622,13 @@
 
   /* ---------------- pointer input ---------------- */
   function onDown(e) {
-    if (photoBox && e.clientX > photoBox.x - 12 && e.clientX < photoBox.x + photoBox.w + 12 &&
-        e.clientY > photoBox.y - 12 && e.clientY < photoBox.y + photoBox.h + 12) {
-      clearPhoto();
-      return;
+    for (var hi = photoHits.length - 1; hi >= 0; hi--) {
+      var hb = photoHits[hi];
+      if (e.clientX > hb.x - 10 && e.clientX < hb.x + hb.w + 10 &&
+          e.clientY > hb.y - 10 && e.clientY < hb.y + hb.h + 10) {
+        removePhotoAt(hb.i);
+        return;
+      }
     }
     dragging = true; dragVel = 0;
     lastX = e.clientX; lastT = performance.now();
@@ -730,44 +733,92 @@
     }
   });
 
-  /* ---------------- photo ---------------- */
-  var photoImg = null, photoBox = null;
-  var PHOTO_KEY = 'ctree_photo_v1';
+  /* ---------------- photos ---------------- */
+  var photos = [];              // { img, data, seed }
+  var photoHits = [];           // 每帧重建，记录每张卡片的屏幕位置，用于点选移除
+  var PHOTO_KEY = 'ctree_photos_v1';
+  var PHOTO_OLD_KEY = 'ctree_photo_v1';
+  var MAX_PHOTOS = 9;
   var photoInput = document.getElementById('photoInput');
+  var photoBtn = document.getElementById('photoBtn');
 
-  function setPhotoData(data, silent) {
+  // 散开时照片沿椭圆绕树一圈均匀排开（第一张在左侧，和参考视频一致）
+
+  function savePhotos() {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        var arr = [];
+        for (var i = 0; i < photos.length; i++) arr.push(photos[i].data);
+        localStorage.setItem(PHOTO_KEY, JSON.stringify(arr));
+        return;
+      } catch (e) {
+        if (photos.length > 1) photos.shift();
+        else { try { localStorage.removeItem(PHOTO_KEY); } catch (e2) {} return; }
+      }
+    }
+  }
+
+  function syncPhotoBtn() {
+    if (photoBtn) photoBtn.textContent = photos.length ? ('照片 ' + photos.length + '/' + MAX_PHOTOS) : '上传照片';
+  }
+
+  function addPhoto(data) {
+    if (photos.length >= MAX_PHOTOS) return;
     var img = new Image();
     img.onload = function () {
-      photoImg = img;
-      try { localStorage.setItem(PHOTO_KEY, data); } catch (e) {}
-      if (!silent) toast(scatter > 0.35 ? '照片放好了，点照片可移除' : '照片已收进树里，炸开就能看到', 2800);
+      photos.push({ img: img, data: data, seed: Math.random() * 6.28 });
+      syncPhotoBtn();
+      savePhotos();
+      var n = photos.length;
+      toast(scatter > 0.35
+        ? ('第 ' + n + ' 张放好了，点照片可移除')
+        : ('第 ' + n + ' 张已收进树里，炸开就能看到'), 2400);
     };
-    img.onerror = function () { if (!silent) toast('这张图读不出来，换一张试试'); };
+    img.onerror = function () { toast('这张图读不出来，跳过'); };
     img.src = data;
   }
 
-  function clearPhoto() {
-    photoImg = null; photoBox = null;
-    try { localStorage.removeItem(PHOTO_KEY); } catch (e) {}
-    toast('照片已移除', 2000);
+  function removePhotoAt(idx) {
+    if (idx < 0 || idx >= photos.length) return;
+    photos.splice(idx, 1);
+    photoHits = [];
+    syncPhotoBtn();
+    savePhotos();
+    toast(photos.length ? ('移除一张，还剩 ' + photos.length + ' 张') : '照片已全部移除', 1800);
   }
 
+  // 恢复上次留下的照片（兼容旧的单张存档）
   try {
-    var savedPhoto = localStorage.getItem(PHOTO_KEY);
-    if (savedPhoto) setPhotoData(savedPhoto, true);
+    var rawList = localStorage.getItem(PHOTO_KEY);
+    var oldOne = localStorage.getItem(PHOTO_OLD_KEY);
+    var list = [];
+    if (rawList) { try { list = JSON.parse(rawList) || []; } catch (e) { list = []; } }
+    if (oldOne && !list.length) list = [oldOne];
+    for (var pi = 0; pi < list.length && pi < MAX_PHOTOS; pi++) {
+      (function (d) {
+        var im = new Image();
+        im.onload = function () {
+          photos.push({ img: im, data: d, seed: Math.random() * 6.28 });
+          syncPhotoBtn();
+        };
+        im.src = d;
+      })(list[pi]);
+    }
+    if (oldOne) { try { localStorage.removeItem(PHOTO_OLD_KEY); } catch (e) {} }
   } catch (e) {}
+  syncPhotoBtn();
 
   function shrinkImage(file, cb) {
     var fr = new FileReader();
     fr.onload = function () {
       var im = new Image();
       im.onload = function () {
-        var s = Math.min(1, 900 / Math.max(im.width, im.height));
+        var s = Math.min(1, 720 / Math.max(im.width, im.height));
         var cw = Math.round(im.width * s), chh = Math.round(im.height * s);
         var cv = document.createElement('canvas');
         cv.width = cw; cv.height = chh;
         cv.getContext('2d').drawImage(im, 0, 0, cw, chh);
-        cb(cv.toDataURL('image/jpeg', 0.84));
+        cb(cv.toDataURL('image/jpeg', 0.82));
       };
       im.onerror = function () { cb(null); };
       im.src = String(fr.result);
@@ -782,64 +833,96 @@
   });
 
   photoInput.addEventListener('change', function (e) {
-    var f = e.target.files && e.target.files[0];
+    var picked = e.target.files ? Array.prototype.slice.call(e.target.files) : [];
     e.target.value = '';
-    if (!f) return;
-    if (f.size > 12 * 1024 * 1024) { toast('图片太大了，换 12MB 以内的'); return; }
-    shrinkImage(f, function (data) {
-      if (!data) { toast('这张图读不出来，换一张试试'); return; }
-      setPhotoData(data, false);
+    if (!picked.length) return;
+    var room = MAX_PHOTOS - photos.length;
+    if (room <= 0) { toast('最多 ' + MAX_PHOTOS + ' 张，点掉几张再加', 2400); return; }
+    if (picked.length > room) {
+      picked = picked.slice(0, room);
+      toast('最多 ' + MAX_PHOTOS + ' 张，这次只加 ' + room + ' 张', 2400);
+    }
+    picked.forEach(function (f) {
+      if (f.size > 15 * 1024 * 1024) { toast('有张图超过 15MB，跳过了'); return; }
+      shrinkImage(f, function (data) {
+        if (!data) { toast('有张图读不出来，跳过了'); return; }
+        addPhoto(data);
+      });
     });
   });
 
-  function drawPhoto() {
-    if (!photoImg) return;
-    // 照片跟着「炸开程度」走：散开时飘在右侧，收拢时飞回树心、缩小、融进粒子
-    var e = Math.max(0, Math.min(1, scatter));
-    var p = e;
-    var pe = p * p * (3 - 2 * p);
-    var baseW = Math.min(W * 0.32, 150);
-    var pw = baseW * (0.14 + 0.86 * pe);
-    var phh = pw * 1.2;
-    var fx = W - baseW - 14 + baseW / 2;
-    var fy = H * 0.30 + baseW * 0.6 + Math.sin(time * 0.9) * 5;
-    var cx = W / 2, cy = H * 0.46;
-    var mx = cx + (fx - cx) * pe;
-    var my = cy + (fy - cy) * pe;
-    var alpha = Math.max(0, Math.min(1, (e - 0.20) / 0.55)) * 0.96;
-    if (alpha < 0.03) { photoBox = null; return; }
-    var x = mx - pw / 2, y = my - phh / 2;
-    var pad = Math.max(2, pw * 0.045);
-    var iw = pw - pad * 2;
-    var ih = phh - pad * 2 - pw * 0.14;
+  function drawOnePhoto(it) {
+    var pad = Math.max(2, it.pw * 0.045);
+    var iw = it.pw - pad * 2;
+    var ih = it.phh - pad * 2 - it.pw * 0.14;
 
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = alpha;
-    ctx.translate(mx, my);
-    ctx.rotate(Math.sin(time * 0.55) * 0.035 * pe + (1 - pe) * Math.sin(time * 1.1) * 0.5);
+    ctx.globalAlpha = it.alpha;
+    ctx.translate(it.mx, it.my);
+    ctx.rotate(it.rot);
 
     ctx.shadowColor = 'rgba(0,0,0,.6)';
-    ctx.shadowBlur = 20;
-    ctx.shadowOffsetY = 9;
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 8;
     ctx.fillStyle = 'rgba(250,248,240,.97)';
-    ctx.fillRect(-pw / 2, -phh / 2, pw, phh);
+    ctx.fillRect(-it.pw / 2, -it.phh / 2, it.pw, it.phh);
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    var sw = photoImg.width, sh = photoImg.height;
+    var img = it.img;
+    var sw = img.width, sh = img.height;
     var sAR = sw / sh, dAR = iw / ih;
     var sx = 0, sy = 0, cw = sw, ch = sh;
     if (sAR > dAR) { cw = sh * dAR; sx = (sw - cw) / 2; } else { ch = sw / dAR; sy = (sh - ch) / 2; }
-    ctx.drawImage(photoImg, sx, sy, cw, ch, -pw / 2 + pad, -phh / 2 + pad, iw, ih);
+    ctx.drawImage(img, sx, sy, cw, ch, -it.pw / 2 + pad, -it.phh / 2 + pad, iw, ih);
 
-    if (pw > 60) {
+    if (it.pw > 60) {
       ctx.fillStyle = 'rgba(140,125,95,.55)';
-      ctx.fillRect(-pw * 0.2, phh / 2 - pw * 0.12, pw * 0.4, 2);
+      ctx.fillRect(-it.pw * 0.2, it.phh / 2 - it.pw * 0.12, it.pw * 0.4, 2);
     }
     ctx.restore();
 
-    photoBox = alpha > 0.35 ? { x: x, y: y, w: pw, h: phh } : null;
+    if (it.alpha > 0.35) {
+      photoHits.push({ x: it.mx - it.pw / 2, y: it.my - it.phh / 2, w: it.pw, h: it.phh, i: it.i });
+    }
+  }
+
+  function drawPhotos() {
+    photoHits = [];
+    if (!photos.length) return;
+    // 全部跟着「炸开程度」走：散开时绕树一圈飘着，收拢时一起飞回树心、缩小、融进粒子
+    var e = Math.max(0, Math.min(1, scatter));
+    var n = photos.length;
+    var sizeBase = Math.min(W * 0.30, 130) * (n >= 6 ? 0.72 : n >= 4 ? 0.85 : 1);
+    var cx = W / 2, cy = H * 0.46;
+    var rx = W * 0.34, ry = H * 0.245;
+    var items = [];
+    for (var i = 0; i < n; i++) {
+      var ph = photos[i];
+      var sizeK = 0.86 + ((i * 7) % 5) * 0.07;
+      var w0 = sizeBase * sizeK;
+      var h0 = w0 * 1.2;
+      // 从左侧开始绕一圈，第一张永远在左边（和视频一样）
+      var ang = Math.PI + (i / n) * Math.PI * 2 + Math.sin(ph.seed) * 0.12;
+      var fx = cx + Math.cos(ang) * rx + Math.sin(time * 0.5 + ph.seed * 1.7) * 6;
+      var fy = cy + Math.sin(ang) * ry + Math.sin(time * 0.7 + ph.seed) * 7;
+      fx = Math.max(w0 / 2 + 6, Math.min(W - w0 / 2 - 6, fx));
+      fy = Math.max(h0 / 2 + 6, Math.min(H * 0.74 - h0 / 2, fy));
+      var p = Math.max(0, Math.min(1, (e - i * 0.02) * 1.04));
+      var pe = p * p * (3 - 2 * p);
+      var pw = w0 * (0.12 + 0.88 * pe);
+      var alpha = Math.max(0, Math.min(1, (e - 0.15 - i * 0.012) / 0.45)) * 0.97;
+      if (alpha < 0.03) continue;
+      items.push({
+        i: i, img: ph.img, pw: pw, phh: pw * 1.2, alpha: alpha,
+        mx: cx + (fx - cx) * pe,
+        my: cy + (fy - cy) * pe,
+        rot: Math.sin(time * 0.35 + ph.seed) * 0.07 * pe + (1 - pe) * Math.sin(time * 0.9 + ph.seed) * 0.45
+      });
+    }
+    items.sort(function (a, b) { return a.pw - b.pw; });   // 小的先画，大的压上面
+    for (var k = 0; k < items.length; k++) drawOnePhoto(items[k]);
   }
 
   /* ---------------- gesture control ---------------- */
