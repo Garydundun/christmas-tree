@@ -741,7 +741,7 @@
     img.onload = function () {
       photoImg = img;
       try { localStorage.setItem(PHOTO_KEY, data); } catch (e) {}
-      if (!silent) toast('照片放好了，点照片可移除', 2600);
+      if (!silent) toast(scatter > 0.35 ? '照片放好了，点照片可移除' : '照片已收进树里，炸开就能看到', 2800);
     };
     img.onerror = function () { if (!silent) toast('这张图读不出来，换一张试试'); };
     img.src = data;
@@ -795,19 +795,30 @@
 
   function drawPhoto() {
     if (!photoImg) return;
-    var pw = Math.min(W * 0.32, 150);
+    // 照片跟着「炸开程度」走：散开时飘在右侧，收拢时飞回树心、缩小、融进粒子
+    var e = Math.max(0, Math.min(1, scatter));
+    var p = e;
+    var pe = p * p * (3 - 2 * p);
+    var baseW = Math.min(W * 0.32, 150);
+    var pw = baseW * (0.14 + 0.86 * pe);
     var phh = pw * 1.2;
-    var x = W - pw - 14;
-    var y = H * 0.30 + Math.sin(time * 0.9) * 5;
-    var pad = Math.max(4, pw * 0.045);
+    var fx = W - baseW - 14 + baseW / 2;
+    var fy = H * 0.30 + baseW * 0.6 + Math.sin(time * 0.9) * 5;
+    var cx = W / 2, cy = H * 0.46;
+    var mx = cx + (fx - cx) * pe;
+    var my = cy + (fy - cy) * pe;
+    var alpha = Math.max(0, Math.min(1, (e - 0.20) / 0.55)) * 0.96;
+    if (alpha < 0.03) { photoBox = null; return; }
+    var x = mx - pw / 2, y = my - phh / 2;
+    var pad = Math.max(2, pw * 0.045);
     var iw = pw - pad * 2;
     var ih = phh - pad * 2 - pw * 0.14;
 
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
-    ctx.translate(x + pw / 2, y + phh / 2);
-    ctx.rotate(Math.sin(time * 0.55) * 0.035);
+    ctx.globalAlpha = alpha;
+    ctx.translate(mx, my);
+    ctx.rotate(Math.sin(time * 0.55) * 0.035 * pe + (1 - pe) * Math.sin(time * 1.1) * 0.5);
 
     ctx.shadowColor = 'rgba(0,0,0,.6)';
     ctx.shadowBlur = 20;
@@ -823,11 +834,13 @@
     if (sAR > dAR) { cw = sh * dAR; sx = (sw - cw) / 2; } else { ch = sw / dAR; sy = (sh - ch) / 2; }
     ctx.drawImage(photoImg, sx, sy, cw, ch, -pw / 2 + pad, -phh / 2 + pad, iw, ih);
 
-    ctx.fillStyle = 'rgba(140,125,95,.55)';
-    ctx.fillRect(-pw * 0.2, phh / 2 - pw * 0.12, pw * 0.4, 2);
+    if (pw > 60) {
+      ctx.fillStyle = 'rgba(140,125,95,.55)';
+      ctx.fillRect(-pw * 0.2, phh / 2 - pw * 0.12, pw * 0.4, 2);
+    }
     ctx.restore();
 
-    photoBox = { x: x, y: y, w: pw, h: phh };
+    photoBox = alpha > 0.35 ? { x: x, y: y, w: pw, h: phh } : null;
   }
 
   /* ---------------- gesture control ---------------- */
