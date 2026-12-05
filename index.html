@@ -198,6 +198,7 @@
 <div class="panel ui" id="panel">
   <div class="prow">
     <label class="switch"><input type="checkbox" id="gestureToggle"><i></i><span>手势控制</span></label>
+    <button class="chip" id="photoBtn">上传照片</button>
     <button class="chip" id="fullBtn">全屏</button>
   </div>
 
@@ -217,6 +218,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<input type="file" id="photoInput" accept="image/*" style="display:none">
 
 <script>
 (function () {
@@ -602,6 +604,7 @@
     drawSnow(dt);
     drawTree(cos, sin);
     drawStar(cos, sin);
+    drawPhoto();
     drawSparks(dt);
     ctx.globalCompositeOperation = 'source-over';
     var cost = performance.now() - tR;
@@ -620,6 +623,11 @@
 
   /* ---------------- pointer input ---------------- */
   function onDown(e) {
+    if (photoBox && e.clientX > photoBox.x - 12 && e.clientX < photoBox.x + photoBox.w + 12 &&
+        e.clientY > photoBox.y - 12 && e.clientY < photoBox.y + photoBox.h + 12) {
+      clearPhoto();
+      return;
+    }
     dragging = true; dragVel = 0;
     lastX = e.clientX; lastT = performance.now();
     if (hint) hint.classList.add('gone');
@@ -723,6 +731,105 @@
     }
   });
 
+  /* ---------------- photo ---------------- */
+  var photoImg = null, photoBox = null;
+  var PHOTO_KEY = 'ctree_photo_v1';
+  var photoInput = document.getElementById('photoInput');
+
+  function setPhotoData(data, silent) {
+    var img = new Image();
+    img.onload = function () {
+      photoImg = img;
+      try { localStorage.setItem(PHOTO_KEY, data); } catch (e) {}
+      if (!silent) toast('照片放好了，点照片可移除', 2600);
+    };
+    img.onerror = function () { if (!silent) toast('这张图读不出来，换一张试试'); };
+    img.src = data;
+  }
+
+  function clearPhoto() {
+    photoImg = null; photoBox = null;
+    try { localStorage.removeItem(PHOTO_KEY); } catch (e) {}
+    toast('照片已移除', 2000);
+  }
+
+  try {
+    var savedPhoto = localStorage.getItem(PHOTO_KEY);
+    if (savedPhoto) setPhotoData(savedPhoto, true);
+  } catch (e) {}
+
+  function shrinkImage(file, cb) {
+    var fr = new FileReader();
+    fr.onload = function () {
+      var im = new Image();
+      im.onload = function () {
+        var s = Math.min(1, 900 / Math.max(im.width, im.height));
+        var cw = Math.round(im.width * s), chh = Math.round(im.height * s);
+        var cv = document.createElement('canvas');
+        cv.width = cw; cv.height = chh;
+        cv.getContext('2d').drawImage(im, 0, 0, cw, chh);
+        cb(cv.toDataURL('image/jpeg', 0.84));
+      };
+      im.onerror = function () { cb(null); };
+      im.src = String(fr.result);
+    };
+    fr.onerror = function () { cb(null); };
+    fr.readAsDataURL(file);
+  }
+
+  document.getElementById('photoBtn').addEventListener('click', function () {
+    photoInput.click();
+    pokePanel();
+  });
+
+  photoInput.addEventListener('change', function (e) {
+    var f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > 12 * 1024 * 1024) { toast('图片太大了，换 12MB 以内的'); return; }
+    shrinkImage(f, function (data) {
+      if (!data) { toast('这张图读不出来，换一张试试'); return; }
+      setPhotoData(data, false);
+    });
+  });
+
+  function drawPhoto() {
+    if (!photoImg) return;
+    var pw = Math.min(W * 0.32, 150);
+    var phh = pw * 1.2;
+    var x = W - pw - 14;
+    var y = H * 0.30 + Math.sin(time * 0.9) * 5;
+    var pad = Math.max(4, pw * 0.045);
+    var iw = pw - pad * 2;
+    var ih = phh - pad * 2 - pw * 0.14;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.translate(x + pw / 2, y + phh / 2);
+    ctx.rotate(Math.sin(time * 0.55) * 0.035);
+
+    ctx.shadowColor = 'rgba(0,0,0,.6)';
+    ctx.shadowBlur = 20;
+    ctx.shadowOffsetY = 9;
+    ctx.fillStyle = 'rgba(250,248,240,.97)';
+    ctx.fillRect(-pw / 2, -phh / 2, pw, phh);
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    var sw = photoImg.width, sh = photoImg.height;
+    var sAR = sw / sh, dAR = iw / ih;
+    var sx = 0, sy = 0, cw = sw, ch = sh;
+    if (sAR > dAR) { cw = sh * dAR; sx = (sw - cw) / 2; } else { ch = sw / dAR; sy = (sh - ch) / 2; }
+    ctx.drawImage(photoImg, sx, sy, cw, ch, -pw / 2 + pad, -phh / 2 + pad, iw, ih);
+
+    ctx.fillStyle = 'rgba(140,125,95,.55)';
+    ctx.fillRect(-pw * 0.2, phh / 2 - pw * 0.12, pw * 0.4, 2);
+    ctx.restore();
+
+    photoBox = { x: x, y: y, w: pw, h: phh };
+  }
+
   /* ---------------- gesture control ---------------- */
   var camEl = document.getElementById('cam');
   var camVideo = document.getElementById('camVideo');
@@ -745,6 +852,7 @@
   var anchor = null;          // grab anchor for palm dragging
   var lastPalm = null;
   var fistCool = 0;
+  var scaleEma = 0, lastScaleEma = 0, pushCool = 0;
   var wasFist = false;
   var wasPeace = false;
   var pinchBase = null;
@@ -815,6 +923,7 @@
     if (!lm) {
       handActive = false;
       anchor = null; lastPalm = null; pinchBase = null; wasFist = false;
+      scaleEma = 0; lastScaleEma = 0;
       camState.textContent = '没看到手，把手放进框里';
       drawHand(null);
       return;
@@ -825,11 +934,11 @@
     var g = classify(lm);
     var palm = g.palm;
 
-    // --- fist: burst / scatter
+    // --- fist: gather back to tree
     if (g.fist && !wasFist && now > fistCool) {
-      fistCool = now + 1300;
-      toggleScatter();
-      camState.textContent = scattered ? '握拳 · 炸开' : '握拳 · 收拢';
+      fistCool = now + 1200;
+      if (scattered) { gather(); camState.textContent = '握拳 · 收拢'; }
+      else { camState.textContent = '握拳 · 树已收好'; }
     }
     wasFist = g.fist;
 
@@ -845,7 +954,7 @@
     }
     pinchBase = null;
 
-    // --- open palm: grab & turn / tilt
+    // --- open palm: grab & turn / tilt / push to scatter
     if (g.open) {
       wasPeace = false;
       if (!anchor) anchor = { x: palm.x, y: palm.y };
@@ -854,17 +963,30 @@
       if (Math.abs(dx) < 0.004) dx = 0;
       if (Math.abs(dy) < 0.004) dy = 0;
 
+      // 手掌往前推（在画面里变大）→ 吹散；快速横挥也一样
+      scaleEma = scaleEma ? scaleEma * 0.55 + g.scale * 0.45 : g.scale;
+      var speed0 = Math.abs(dx) + Math.abs(dy);
+      if (now > pushCool) {
+        var grow = lastScaleEma > 0 ? scaleEma / lastScaleEma : 1;
+        if (grow > 1.14 || speed0 > 0.09) {
+          pushCool = now + 1600;
+          explode(1);
+          camState.textContent = '手掌推出 · 散开';
+        }
+      }
+      lastScaleEma = scaleEma;
+
       rot -= dx * 4.2;                                  // mirrored camera: drag right -> turn right
       pitchT = Math.max(-H * 0.26, Math.min(H * 0.26, pitchT + dy * H * 0.9));
 
-      var speed = Math.abs(dx) + Math.abs(dy);
-      if (speed > 0.03) scatter = Math.max(scatter, Math.min(0.5, speed * 3.0));
+      if (speed0 > 0.03) scatter = Math.max(scatter, Math.min(0.5, speed0 * 3.0));
 
       anchor = { x: palm.x, y: palm.y };
-      camState.textContent = '手掌 · 旋转';
+      if (camState.textContent !== '手掌推出 · 散开') camState.textContent = scattered ? '手掌 · 旋转（推出即散开）' : '手掌 · 旋转';
       pokePanel();
       return;
     }
+    scaleEma = 0; lastScaleEma = 0;
 
     // --- peace: toggle snow (rising edge only)
     if (g.peace) {
@@ -1075,7 +1197,7 @@
 
     gestureOn = true;
     camState.textContent = '把手放进画面';
-    toast('手势已开启：张开手掌转动 · 捏合缩放 · 握拳炸开/收拢', 4600);
+    toast('手势已开启：张掌旋转 · 手掌推出散开 · 握拳收拢 · 捏合缩放', 4800);
     gestureLoop();
     return true;
   }
