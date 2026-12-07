@@ -199,6 +199,7 @@
   <div class="prow">
     <label class="switch"><input type="checkbox" id="gestureToggle"><i></i><span>手势控制</span></label>
     <button class="chip" id="photoBtn">上传照片</button>
+    <button class="chip" id="musicBtn">音乐</button>
     <button class="chip" id="fullBtn">全屏</button>
   </div>
 
@@ -738,6 +739,138 @@
     } else {
       toast('当前浏览器不支持全屏，iPhone 请用"Safari 添加到主屏幕"');
     }
+  });
+
+  /* ---------------- music (Web Audio 合成，无外部文件) ---------------- */
+  var MUSIC_KEY = 'ctree_music_v1';
+  var musicOn = true;
+  try { if (localStorage.getItem(MUSIC_KEY) === '0') musicOn = false; } catch (e) {}
+
+  var actx = null, musicGain = null, musicTicker = 0;
+  var nextNoteAt = 0, beatPos = 0, melIdx = 0;
+  var BEAT = 60 / 104;
+
+  // 《Jingle Bells》副歌循环 [midi 音高, 拍数]，0 = 休止
+  var MELODY = [
+    [64,1],[64,1],[64,1],[0,1],
+    [64,1],[64,1],[64,1],[0,1],
+    [64,1],[67,1],[60,1],[62,1],
+    [64,2],[0,2],
+    [65,1],[65,1],[65,1],[65,1],
+    [65,1],[64,1],[64,1],[64,1],
+    [64,1],[62,1],[62,1],[64,1],
+    [62,2],[67,2]
+  ];
+  // 每小节铺底和弦（C 大调）
+  var CHORDS = [
+    [48,52,55],[48,52,55],[48,52,55],[48,52,55],
+    [53,57,60],[48,52,55],[43,47,50],[43,47,50]
+  ];
+
+  function bellVoice(midi, t, beats) {
+    var f = 440 * Math.pow(2, (midi - 69) / 12);
+    var dur = Math.max(0.42, BEAT * beats * 2.0);
+    var g = actx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.125, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0006, t + dur);
+    g.connect(musicGain);
+    var o1 = actx.createOscillator(); o1.type = 'sine'; o1.frequency.value = f;
+    var o2 = actx.createOscillator(); o2.type = 'sine'; o2.frequency.value = f * 2.004;
+    var g2 = actx.createGain(); g2.gain.value = 0.3;
+    o1.connect(g); o2.connect(g2); g2.connect(g);
+    o1.start(t); o2.start(t);
+    o1.stop(t + dur + 0.06); o2.stop(t + dur + 0.06);
+  }
+
+  function padVoice(notes, t, beats) {
+    var dur = BEAT * beats;
+    for (var i = 0; i < notes.length; i++) {
+      var f = 440 * Math.pow(2, (notes[i] - 69) / 12);
+      var o = actx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+      var g = actx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.028, t + dur * 0.25);
+      g.gain.exponentialRampToValueAtTime(0.0004, t + dur * 1.1);
+      o.connect(g); g.connect(musicGain);
+      o.start(t); o.stop(t + dur * 1.15 + 0.05);
+    }
+  }
+
+  function scheduleMusic() {
+    if (!actx || !musicOn || actx.state !== 'running') return;
+    var horizon = actx.currentTime + 3.0;
+    var guard = 0;
+    while (nextNoteAt < horizon && guard++ < 80) {
+      var bar = Math.floor(beatPos / 4) % 8;
+      if (beatPos % 4 === 0) padVoice(CHORDS[bar], nextNoteAt, 4);
+      var ev = MELODY[melIdx];
+      if (ev[0] > 0) bellVoice(ev[0], nextNoteAt, ev[1]);
+      beatPos += ev[1];
+      nextNoteAt += BEAT * ev[1];
+      melIdx = (melIdx + 1) % MELODY.length;
+      if (melIdx === 0) beatPos = 0;
+    }
+  }
+
+  function ensureAudio() {
+    if (actx) return;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { toast('这台设备的浏览器不支持音频播放'); musicOn = false; return; }
+    actx = new AC();
+    musicGain = actx.createGain();
+    musicGain.gain.value = musicOn ? 0.85 : 0;
+    musicGain.connect(actx.destination);
+    // 一点点空间感：短延迟反馈
+    var dl = actx.createDelay(0.6); dl.delayTime.value = 0.21;
+    var fb = actx.createGain(); fb.gain.value = 0.2;
+    var wet = actx.createGain(); wet.gain.value = 0.26;
+    musicGain.connect(dl); dl.connect(fb); fb.connect(dl);
+    dl.connect(wet); wet.connect(actx.destination);
+    nextNoteAt = actx.currentTime + 0.12;
+    beatPos = 0; melIdx = 0;
+    if (!musicTicker) musicTicker = setInterval(scheduleMusic, 260);
+  }
+
+  var musicBtn = document.getElementById('musicBtn');
+  function syncMusicBtn() {
+    if (!musicBtn) return;
+    musicBtn.classList.toggle('on', musicOn);
+    musicBtn.textContent = musicOn ? '音乐 ♪' : '音乐';
+  }
+  syncMusicBtn();
+
+  function startMusic() {
+    ensureAudio();
+    if (actx && actx.state === 'suspended') actx.resume();
+    if (musicGain) musicGain.gain.setTargetAtTime(0.85, actx.currentTime, 0.2);
+  }
+
+  function stopMusic() {
+    if (actx && musicGain) musicGain.gain.setTargetAtTime(0.0001, actx.currentTime, 0.12);
+  }
+
+  if (musicBtn) musicBtn.addEventListener('click', function () {
+    musicOn = !musicOn;
+    try { localStorage.setItem(MUSIC_KEY, musicOn ? '1' : '0'); } catch (e) {}
+    syncMusicBtn();
+    if (musicOn) { startMusic(); toast('圣诞音乐已开启 · 循环播放', 2000); }
+    else { stopMusic(); toast('音乐已关闭', 1500); }
+    pokePanel();
+  });
+
+  // 浏览器要求用户手势后才能出声：首次点击/触摸时启动
+  function kickMusic() {
+    if (!musicOn) return;
+    if (!actx) startMusic();
+    else if (actx.state === 'suspended') { actx.resume(); if (musicGain) musicGain.gain.setTargetAtTime(0.85, actx.currentTime, 0.2); }
+  }
+  window.addEventListener('pointerdown', kickMusic, { passive: true });
+  window.addEventListener('keydown', kickMusic);
+
+  // 回到前台时把被挂起的音频拉回来
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && musicOn && actx && actx.state === 'suspended') actx.resume();
   });
 
   /* ---------------- photos ---------------- */
